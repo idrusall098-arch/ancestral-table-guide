@@ -1,0 +1,386 @@
+{
+  "name": "ATG v1.0 - WF01 Order Processed, Nota WA & Scheduler",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "59ef69bf-41c0-4b2c-82de-4fff2628c0e2",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "8f27d892-90cc-4a38-9e37-7d2838f9de75",
+      "name": "Webhook Order Processed",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [576, 128],
+      "webhookId": "59ef69bf-41c0-4b2c-82de-4fff2628c0e2"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "a08e583c-e30b-4ab6-a024-462629335235",
+              "leftValue": "={{ $json.headers['x-webhook-secret'] }}",
+              "rightValue": "<N8N_WEBHOOK_SECRET>",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dafc2c81-cc77-4a60-80c2-d50c74ab2dcd",
+      "name": "Verify Webhook Secret",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [816, 128]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": false, \"error\": \"Unauthorized webhook secret\" }",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "a97b0cef-cd9d-4dbf-8e28-35b93df7d039",
+      "name": "Respond 401 Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1056, 336]
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst body = raw.body || raw;\nconst cafe = body.cafe || {};\nconst order = body.order || {};\nconst customer = body.customer || {};\n\nconst nama = String(\n  customer.nama_panggilan ||\n  customer.nama ||\n  customer.name ||\n  order.customer_name ||\n  order.nama_panggilan ||\n  order.nama_pelanggan ||\n  body.customer_name ||\n  ''\n).trim();\n\nconst sapaan = nama ? `Halo Kak ${nama}` : 'Halo Kak';\nconst namaKafe = cafe.nama_kafe || body.cafe_name || 'Kafe Contoh Ancestral';\nconst kodePesanan = String(order.order_code || body.order_code || '001').replace(/^#/, '');\n\nconst items = Array.isArray(order.items_json) ? order.items_json : [];\nconst ringkasanMenu = items.length > 0\n  ? items.map(i => `${i.qty || 1}x ${i.nama_menu || i.nama || 'Menu'}`).join(', ')\n  : (body.items_summary || '-');\nconst mainMenu = items.length > 0 ? (items[0].nama_menu || ringkasanMenu) : ringkasanMenu;\n\nconst catatan = String(order.notes || body.notes || '').trim();\nconst teksCatatan = catatan ? `\\nCatatan: ${catatan}` : '';\n\nconst poinBaru = Number(body.points_earned ?? customer.points_earned ?? 20);\nconst totalPoin = Number(body.total_points ?? customer.total_poin ?? poinBaru);\nconst ambangRedeem = Number(body.redeem_threshold || 100);\n\nlet noWa = String(\n  customer.no_wa ||\n  customer.wa_number ||\n  order.customer_wa ||\n  body.customer_wa ||\n  ''\n).replace(/[^0-9]/g, '');\nif (noWa.startsWith('0')) noWa = '62' + noWa.slice(1);\n\nconst msgNota = `${sapaan}, terima kasih sudah memesan di ${namaKafe} (Kode #${kodePesanan}). Pesanan ${ringkasanMenu} sedang kami siapkan.${teksCatatan}\\nPoin Kakak bertambah +${poinBaru} (Total: ${totalPoin} poin).\\n\\nNgomong-ngomong, hari ini Kakak berencana santai/WFC agak lama atau mampir sebentar saja?\\n\\nBalas angka:\\n1. Santai / WFC Lama\\n2. Mampir Sebentar`;\n\nconst runAt40m = new Date(Date.now() + 40 * 60 * 1000).toISOString();\nconst shouldSendRedeem = Boolean(body.new_redeem_code && totalPoin >= ambangRedeem);\nconst msgRedeem = shouldSendRedeem\n  ? `Selamat ${nama ? 'Kak ' + nama : 'Kak'}! Poin Kakak di ${namaKafe} sudah mencapai ${totalPoin} poin. Ini kode hadiah sekali pakai: ${body.new_redeem_code} (berlaku s.d. ${body.redeem_expired_at || '-'}) untuk potongan Rp${Number(body.redeem_value || 15000).toLocaleString('id-ID')}. Tinggal masukkan saat memesan di buku menu ya.`\n  : '';\n\nreturn [{\n  json: {\n    ...body,\n    customer_wa: noWa,\n    has_wa: noWa.length >= 10,\n    msg_nota: msgNota,\n    should_send_redeem: shouldSendRedeem,\n    msg_redeem: msgRedeem,\n    job_rating_payload: {\n      cafe_id: cafe.id || order.cafe_id || body.cafe_id,\n      order_id: order.id || body.order_id || null,\n      job_type: 'RATING_40M',\n      run_at: runAt40m,\n      status: 'PENDING',\n      payload_json: {\n        customer_wa: noWa,\n        customer_name: nama || 'Kak',\n        cafe_name: namaKafe,\n        order_code: kodePesanan,\n        main_menu: mainMenu,\n        notes: catatan,\n        cafe_slug: cafe.slug || body.cafe_slug || 'kafe-contoh',\n        gmaps_review_url: cafe.link_gmaps_review || body.gmaps_review_url || ''\n      }\n    }\n  }\n}];"
+      },
+      "id": "82fa9c99-c2f5-4c9c-a92b-d233efc41fa1",
+      "name": "Build Templat 1 & Job Payloads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1056, 96]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "372e12fa-09af-420c-9280-a17012449627",
+              "leftValue": "={{ $json.has_wa }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5eef194d-b95e-4c43-a4a8-0ce91b5b3b51",
+      "name": "Has Customer WA?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1296, 96]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fonnte.com/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $json.customer_wa }}"
+            },
+            {
+              "name": "message",
+              "value": "={{ $json.msg_nota }}"
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "4afe012c-cdf8-46b0-8f9c-1117e26675cd",
+      "name": "Fonnte Send Templat 1 (Nota & Durasi)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1536, 16]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/scheduled_jobs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('Build Templat 1 & Job Payloads').item.json.job_rating_payload) }}",
+        "options": {}
+      },
+      "id": "47a9521f-5354-4b27-9fc5-27c502ce10bb",
+      "name": "Supabase Insert Job +40m Rating",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1776, 16]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "334faaff-e70f-441d-ae87-e84e545585f8",
+              "leftValue": "={{ $('Build Templat 1 & Job Payloads').item.json.should_send_redeem }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9d158aeb-3c69-4b52-b776-22a51e541978",
+      "name": "Poin Mencapai Redeem?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2016, 16]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fonnte.com/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $('Build Templat 1 & Job Payloads').item.json.customer_wa }}"
+            },
+            {
+              "name": "message",
+              "value": "={{ $('Build Templat 1 & Job Payloads').item.json.msg_redeem }}"
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "012af77f-df62-404d-ba21-5a139cba7ee5",
+      "name": "Fonnte Send Templat 4A (Redeem Code)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2256, -48]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true, \"status\": \"processed\" }",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "0b6c82b2-d618-435f-8e2b-21a6c2232ba1",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [2496, 96]
+    }
+  ],
+  "connections": {
+    "Webhook Order Processed": {
+      "main": [
+        [
+          {
+            "node": "Verify Webhook Secret",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Webhook Secret": {
+      "main": [
+        [
+          {
+            "node": "Build Templat 1 & Job Payloads",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401 Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Templat 1 & Job Payloads": {
+      "main": [
+        [
+          {
+            "node": "Has Customer WA?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Customer WA?": {
+      "main": [
+        [
+          {
+            "node": "Fonnte Send Templat 1 (Nota & Durasi)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fonnte Send Templat 1 (Nota & Durasi)": {
+      "main": [
+        [
+          {
+            "node": "Supabase Insert Job +40m Rating",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Insert Job +40m Rating": {
+      "main": [
+        [
+          {
+            "node": "Poin Mencapai Redeem?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poin Mencapai Redeem?": {
+      "main": [
+        [
+          {
+            "node": "Fonnte Send Templat 4A (Redeem Code)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fonnte Send Templat 4A (Redeem Code)": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

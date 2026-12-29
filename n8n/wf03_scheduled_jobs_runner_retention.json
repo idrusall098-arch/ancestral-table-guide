@@ -1,0 +1,184 @@
+{
+  "name": "ATG v1.0 - WF03 Scheduled Jobs Runner (40m, 120m, 14d & 08:30)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes"
+            }
+          ]
+        }
+      },
+      "id": "c8d4da98-c01a-4970-98b3-965d7dc99b93",
+      "name": "Schedule Every 5 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "url": "=https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/scheduled_jobs?status=eq.PENDING&run_at=lte.{{ $now.toUTC().toISO() }}&limit=25",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "787a8063-0942-4ffb-9a25-7a034a98207d",
+      "name": "Supabase Poll Due Pending Jobs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [240, 0]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst out = [];\n\nfor (const item of items) {\n  const job = item.json;\n  const p = job.payload_json || {};\n  const customerWa = p.customer_wa || '';\n  if (!job || !job.id || !customerWa) continue;\n\n  const nama = p.customer_name || 'Kak';\n  const kafe = p.cafe_name || 'Kafe Contoh Ancestral';\n  const appUrl = '<APP_PRODUCTION_URL>';\n  const slug = p.cafe_slug || 'kafe-contoh';\n  let msg = '';\n\n  if (job.job_type === 'RATING_40M') {\n    const ratingLink = `${appUrl}/${slug}/rating/${p.order_code || '001'}`;\n    msg = `Halo Kak ${nama}, semoga sajian ${p.main_menu || 'pilihan Kakak'} hari ini pas di selera. Boleh bantu kami menjaga kualitas layanan dalam 5 detik? Berapa bintang untuk kunjungan hari ini?\\n\\nBalas angka 1 sampai 5, atau klik cepat: ${ratingLink}`;\n  } else if (job.job_type === 'WFC_120M') {\n    const menuLink = `${appUrl}/${slug}/meja/01`;\n    msg = `Halo Kak ${nama}, semoga aktivitasnya lancar hari ini. Kalau kebetulan masih lanjut di ${kafe}, setelah ${p.prev_menu || 'sajian pertama'} tadi cocok banget ditutup dengan ${p.pairing_menu || 'Butter Croissant Hangat atau Lychee Mint Sparkling Tea'} — bisa langsung lihat menunya di ${menuLink}.\\n\\nTapi kalau Kakak sudah beranjak pulang, terima kasih banyak sudah mampir hari ini, hati-hati di jalan ya!`;\n  } else if (job.job_type === 'RETENTION_14D') {\n    const menuLink = `${appUrl}/${slug}/meja/01`;\n    msg = `Halo Kak ${nama}, apa kabar? Sudah dua minggu nih tidak berjumpa di ${kafe}. Kalau sedang butuh tempat nyaman untuk rehat atau kerja, ${p.favorite_menu || 'menu favorit'} Kakak selalu siap kami racikkan kembali: ${menuLink}.\\n\\n(Balas 'STOP' kapan saja jika tidak ingin menerima sapaan pengingat; saldo poin Kakak tetap aman.)`;\n  }\n\n  if (msg) {\n    out.push({\n      json: {\n        job_id: job.id,\n        customer_wa: customerWa,\n        job_type: job.job_type,\n        message: msg\n      }\n    });\n  }\n}\n\nreturn out;"
+      },
+      "id": "1796f551-4f09-4f4c-93bb-725d26fb3c80",
+      "name": "Compose Template Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [496, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fonnte.com/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $json.customer_wa }}"
+            },
+            {
+              "name": "message",
+              "value": "={{ $json.message }}"
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "5cc688ba-a705-4f95-9cd2-bd5a360dea3c",
+      "name": "Fonnte Dispatch Scheduled Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [768, 0]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/scheduled_jobs?id=eq.{{ $('Compose Template Message').item.json.job_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"status\": \"SENT\"\n}",
+        "options": {}
+      },
+      "id": "69208e34-c742-40ba-8f36-d12f401ea737",
+      "name": "Supabase Mark Job SENT",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1024, 0]
+    }
+  ],
+  "connections": {
+    "Schedule Every 5 Minutes": {
+      "main": [
+        [
+          {
+            "node": "Supabase Poll Due Pending Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Poll Due Pending Jobs": {
+      "main": [
+        [
+          {
+            "node": "Compose Template Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Template Message": {
+      "main": [
+        [
+          {
+            "node": "Fonnte Dispatch Scheduled Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fonnte Dispatch Scheduled Message": {
+      "main": [
+        [
+          {
+            "node": "Supabase Mark Job SENT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}

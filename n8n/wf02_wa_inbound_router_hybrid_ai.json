@@ -1,0 +1,1469 @@
+{
+  "name": "ATG v1.0 - WF02 Inbound WA Router (Tamu & Internal Barista)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "2e62144a-d453-4d12-a221-ce23de3a211b",
+        "options": {}
+      },
+      "id": "62cd8abb-8ea1-4e7e-a8eb-652636aeb63b",
+      "name": "Webhook Fonnte Inbound",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        256
+      ],
+      "webhookId": "2e62144a-d453-4d12-a221-ce23de3a211b"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.body || $input.first().json;\nlet sender = String(raw.sender || raw.pengirim || '').replace(/[^0-9]/g, '');\nif (sender.startsWith('0')) sender = '62' + sender.slice(1);\nconst message = String(raw.message || raw.pesan || '').trim();\nconst upper = message.toUpperCase();\n\nreturn [{\n  json: {\n    sender,\n    message,\n    upper,\n    received_at: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "d4b9282f-50ae-461b-903a-310a521f08e2",
+      "name": "Normalize Inbound Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/cafes?slug=eq.kafe-contoh&select=*",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "863fdb02-2cbb-4d1c-92dd-7d812f5c8e98",
+      "name": "Supabase Fetch Cafe Config",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const inbound = $('Normalize Inbound Payload').item.json;\nconst cafeArr = $input.all().map(i => i.json);\nconst cafe = Array.isArray(cafeArr[0]) ? cafeArr[0][0] : (cafeArr[0] || {});\n\nconst ownerWa = String(cafe.no_wa_pemilik || '').replace(/[^0-9]/g, '');\nconst baristaWa = String(cafe.no_wa_barista || '').replace(/[^0-9]/g, '');\nconst isInternal = (inbound.sender === ownerWa || inbound.sender === baristaWa) && inbound.sender.length >= 10;\n\nconst upper = inbound.upper;\nlet route = 'GUEST_GENERAL';\nlet parsed = {};\n\n// Perintah internal hanya diizinkan untuk nomor pemilik / barista.\n// Jika nomor internal mengirim balasan tamu (mis. \"1\", \"2\", \"4\", \"5\", \"STOP\"),\n// biarkan jatuh ke routing tamu agar pemilik/barista juga bisa menguji atau memesan seperti tamu biasa.\nif (isInternal && /^STOK\\s+(HABIS|PRIORITAS|TERSEDIA)\\s+([A-Z0-9-]+)$/i.test(inbound.message)) {\n  const m = inbound.message.match(/^STOK\\s+(HABIS|PRIORITAS|TERSEDIA)\\s+([A-Z0-9-]+)$/i);\n  route = 'INTERNAL_STOCK';\n  const mapStatus = { HABIS: 'Habis', PRIORITAS: 'Prioritas', TERSEDIA: 'Tersedia' };\n  parsed = { status_stok: mapStatus[m[1].toUpperCase()], id_menu: m[2].toUpperCase() };\n} else if (isInternal && /^CUACA\\s+(PANAS|HUJAN|OTOMATIS)$/i.test(inbound.message)) {\n  const m = inbound.message.match(/^CUACA\\s+(PANAS|HUJAN|OTOMATIS)$/i);\n  route = 'INTERNAL_WEATHER';\n  const mapW = { PANAS: 'PANAS', HUJAN: 'HUJAN_SEJUK', OTOMATIS: 'AUTO' };\n  parsed = { weather_override: mapW[m[1].toUpperCase()] };\n} else if (isInternal && /^SETUJU\\s+MAAF\\s+([A-Z0-9#-]+)$/i.test(inbound.message)) {\n  const m = inbound.message.match(/^SETUJU\\s+MAAF\\s+([A-Z0-9#-]+)$/i);\n  route = 'INTERNAL_APPROVE_APOLOGY';\n  parsed = { order_code: m[1].replace('#', '') };\n} else if (upper === 'STOP') {\n  route = 'GUEST_OPT_OUT';\n} else if (upper === '1' || upper.includes('WFC') || upper.includes('SANTAI')) {\n  route = 'GUEST_DURATION_WFC';\n} else if (upper === '2' || upper.includes('SEBENTAR') || upper.includes('MAMPIR')) {\n  route = 'GUEST_DURATION_SHORT';\n} else if (/^[45]$/.test(upper)) {\n  route = 'GUEST_RATING_HIGH';\n  parsed = { skor_bintang: Number(upper) };\n} else if (/^[123]$/.test(upper)) {\n  route = 'GUEST_RATING_LOW';\n  parsed = { skor_bintang: Number(upper) };\n} else {\n  route = isInternal ? 'INTERNAL_HELP' : 'GUEST_COMPLAINT_OR_CHAT';\n}\n\nreturn [{\n  json: {\n    route,\n    is_internal: isInternal,\n    sender: inbound.sender,\n    message: inbound.message,\n    parsed,\n    cafe_id: cafe.id || '',\n    cafe_slug: cafe.slug || 'kafe-contoh',\n    cafe_name: cafe.nama_kafe || 'Kafe Contoh Ancestral',\n    owner_wa: ownerWa,\n    gmaps_review_url: cafe.link_gmaps_review || 'https://g.page/r/ancestral-kafe-contoh/review',\n    run_at_120m: new Date(Date.now() + 120 * 60 * 1000).toISOString()\n  }\n}];"
+      },
+      "id": "c6c6c4a2-eb58-4038-8751-13480a4617d3",
+      "name": "Classify Channel & Intent",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "605a9a67-2f80-4e35-b1e3-7d94ad5892ec",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "INTERNAL_STOCK"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "INTERNAL_STOCK"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "530cc99f-512e-4869-823f-85d5099fd767",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "GUEST_DURATION_WFC"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "GUEST_DURATION_WFC"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "6bdf68fd-6d89-41b0-8604-8f4a7f9660fe",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "GUEST_RATING_HIGH"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "GUEST_RATING_HIGH"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "24717ef2-1f23-41b0-8474-ef18f51c5996",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "GUEST_RATING_LOW"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "GUEST_RATING_LOW"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "6639209d-5d42-44f4-b2c7-8a0496cc1be8",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "GUEST_OPT_OUT"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "GUEST_OPT_OUT"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "9d4b2f0a-7c12-4c9e-9b4a-5c2a8a4b1f01",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "GUEST_DURATION_SHORT"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "GUEST_DURATION_SHORT"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Other"
+        }
+      },
+      "id": "ddb286d7-1a5a-4d72-a872-7e9faf0bbdce",
+      "name": "Route Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        960,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/menu_items?cafe_id=eq.{{ $json.cafe_id }}&id_menu=eq.{{ $json.parsed.id_menu }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ status_stok: $json.parsed.status_stok }) }}",
+        "options": {}
+      },
+      "id": "73aa7ece-b3e9-4e70-b7fc-4c956a2951f8",
+      "name": "Supabase Update Menu Stock",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1264,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fonnte.com/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $('Classify Channel & Intent').item.json.sender }}"
+            },
+            {
+              "name": "message",
+              "value": "=Siap! Stok menu {{ $('Classify Channel & Intent').item.json.parsed.id_menu }} berhasil diubah menjadi *{{ $('Classify Channel & Intent').item.json.parsed.status_stok }}* dan langsung tayang di Buku Menu QR."
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "40e48d04-0428-4840-9739-69ad9add87d6",
+      "name": "Fonnte Reply Barista Stock Updated",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/scheduled_jobs",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ cafe_id: $('Classify Channel & Intent').item.json.cafe_id, job_type: 'WFC_120M', run_at: $('Classify Channel & Intent').item.json.run_at_120m, status: 'PENDING', payload_json: { customer_wa: $('Classify Channel & Intent').item.json.sender, cafe_name: $('Classify Channel & Intent').item.json.cafe_name, cafe_slug: $('Classify Channel & Intent').item.json.cafe_slug } }) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "781d7494-1f58-4e78-b8cc-c9f62c63bb34",
+      "name": "Supabase Schedule WFC +120m",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1264,
+        160
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fonnte.com/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $('Classify Channel & Intent').item.json.sender }}"
+            },
+            {
+              "name": "message",
+              "value": "=Siap Kak, selamat menikmati waktu santai/WFC di {{ $('Classify Channel & Intent').item.json.cafe_name }}! Kalau butuh tambahan sajian nanti, tinggal pindai QR di meja ya."
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "5a48c7e1-a442-452a-b0b9-50fc2c2c62ac",
+      "name": "Fonnte Reply WFC Confirmed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1520,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fonnte.com/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $json.sender }}"
+            },
+            {
+              "name": "message",
+              "value": "=Terima kasih banyak atas bintang {{ $json.parsed.skor_bintang }}-nya Kak! Jika berkenan berbagi cerita singkat di Google Maps kami, ini tautannya: {{ $json.gmaps_review_url }}\\n\\nContoh kalimat singkat (opsional):\\n1) \"Kopi dan suasananya nyaman banget buat WFC di {{ $json.cafe_name }}.\"\\n2) \"Pelayanan ramah, menu cocok sama cuaca hari ini!\""
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "01aab2d7-867d-4d39-8d4f-e920f84516fd",
+      "name": "Fonnte Reply Bintang 4-5 (Google Maps)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1264,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fonnte.com/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $json.sender }}"
+            },
+            {
+              "name": "message",
+              "value": "=Terima kasih sudah jujur memberi penilaian untuk {{ $json.cafe_name }}. Kami mohon maaf jika pengalaman hari ini belum maksimal. Boleh ceritakan singkat bagian mana yang kurang berkenan? Pesan ini langsung masuk secara privat ke tim manajer kami agar bisa segera kami perbaiki."
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "71d5bf7a-e2ab-48d3-ae39-f5a9b5ed247d",
+      "name": "Fonnte Reply Bintang 1-3 (Perisai Empati)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1264,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fonnte.com/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $('Classify Channel & Intent').item.json.owner_wa }}"
+            },
+            {
+              "name": "message",
+              "value": "=[ALERT KELUHAN BINTANG {{ $('Classify Channel & Intent').item.json.parsed.skor_bintang }}]\\nKafe: {{ $('Classify Channel & Intent').item.json.cafe_name }}\\nWA Tamu: {{ $('Classify Channel & Intent').item.json.sender }}\\nPesan: {{ $('Classify Channel & Intent').item.json.message }}\\n\\nMohon segera ditindaklanjuti secara hangat dan personal."
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "cd27a6fa-023d-4c03-8aac-3269b8f114f8",
+      "name": "Fonnte Alert Cepat WA Pemilik (1-3 Bintang)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1520,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/customers?cafe_id=eq.{{ $json.cafe_id }}&no_wa=eq.{{ $json.sender }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"status_optin_promo\": \"Stop\" }",
+        "options": {}
+      },
+      "id": "77258762-2144-4c01-980e-bdb53abb9df5",
+      "name": "Supabase Set Opt-Out STOP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1264,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fonnte.com/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $('Classify Channel & Intent').item.json.sender }}"
+            },
+            {
+              "name": "message",
+              "value": "=Baik Kak, kami sudah menghentikan sapaan pengingat otomatis dari {{ $('Classify Channel & Intent').item.json.cafe_name }}. Saldo poin Kakak tetap aman dan masih bisa dipakai saat berkunjung kembali."
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "d79dd629-e4eb-4e9e-974d-b6de7f3bdf04",
+      "name": "Fonnte Reply STOP Confirmed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1520,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "jsonBody": "={{ JSON.stringify({ status: 'CANCELLED' }) }}",
+        "method": "PATCH",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "url": "=https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/scheduled_jobs?cafe_id=eq.{{ $('Classify Channel & Intent').item.json.cafe_id }}&job_type=eq.WFC_120M&status=eq.PENDING&payload_json->>customer_wa=eq.{{ $('Classify Channel & Intent').item.json.sender }}"
+      },
+      "id": "ea992c3e-8591-4c3f-ac14-754de09d4a38",
+      "name": "Supabase Cancel Pending WFC",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1264,
+        800
+      ],
+      "alwaysOutputData": true,
+      "notes": "Batalkan job WFC_120M yang masih PENDING jika tamu memilih 2 / Mampir Sebentar (termasuk bila berubah pikiran dari 1 ke 2). alwaysOutputData memastikan balasan Fonnte tetap terkirim walau tidak ada baris PENDING."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.fonnte.com/send",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $('Classify Channel & Intent').item.json.sender }}"
+            },
+            {
+              "name": "message",
+              "value": "=Siap Kak, pilihan Mampir Sebentar di {{ $('Classify Channel & Intent').item.json.cafe_name }} sudah kami catat ya! Selamat menikmati sajian hari ini dan semoga aktivitasnya lancar. Jika sebelumnya sempat memilih WFC, pengingat otomatisnya sudah kami batalkan."
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "aa67cc23-d215-4bb8-9a6d-d07cd674dda5",
+      "name": "Fonnte Reply Mampir Sebentar",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1520,
+        800
+      ]
+    },
+    {
+      "id": "d25ab79c-b461-43e3-98ac-a2d3cede269a",
+      "name": "Is Guest Fallback?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1264,
+        1040
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "f1a2b3c4-1111-4000-8000-000000000001",
+              "leftValue": "={{ $('Classify Channel & Intent').first().json.is_internal }}",
+              "operator": {
+                "operation": "equals",
+                "type": "boolean"
+              },
+              "rightValue": false
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "notes": "Hanya jalankan Hybrid AI Fallback untuk tamu (is_internal === false) agar pesan internal tak dikenal tidak memanggil AI."
+    },
+    {
+      "id": "12f48e0b-b746-4694-a392-997c2a2df08f",
+      "name": "Supabase Fetch Available Menu",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1504,
+        1040
+      ],
+      "parameters": {
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            }
+          ]
+        },
+        "method": "GET",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendHeaders": true,
+        "url": "=https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/menu_items?cafe_id=eq.{{ $('Classify Channel & Intent').first().json.cafe_id }}&status_stok=neq.Habis&select=nama_menu,kategori,harga,deskripsi_rasa"
+      },
+      "notes": "Ambil daftar menu tersedia (status_stok != Habis) dengan fullResponse=true agar tetap 1 item (tidak terpecah menjadi banyak item). Kolom harga sesuai skema public.menu_items.",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "4ab0d539-b729-4b42-b654-0f1cf8f0bc3d",
+      "name": "Supabase Fetch Guest Last Order",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1744,
+        1040
+      ],
+      "parameters": {
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            }
+          ]
+        },
+        "method": "GET",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        },
+        "sendHeaders": true,
+        "url": "=https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/orders?cafe_id=eq.{{ $('Classify Channel & Intent').first().json.cafe_id }}&customer_wa=eq.{{ $('Classify Channel & Intent').first().json.sender }}&order=waktu_pesan.desc&limit=1&select=order_code,customer_name,items_json,notes,status,waktu_pesan"
+      },
+      "notes": "Ambil pesanan terakhir tamu berdasarkan sender (customer_wa) dengan fullResponse=true + alwaysOutputData=true agar tetap 1 item meski tamu belum punya riwayat pesanan.",
+      "alwaysOutputData": true
+    },
+    {
+      "id": "9c0c16cf-5b5c-4c38-9ad0-6fe35a79b800",
+      "name": "Gemini AI Intent & Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1984,
+        1040
+      ],
+      "parameters": {
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "jsonBody": "={{ (() => {\n  const ctx = $('Classify Channel & Intent').first().json;\n  const menuRes = $('Supabase Fetch Available Menu').first().json;\n  const orderRes = $('Supabase Fetch Guest Last Order').first().json;\n\n  const menuArr = Array.isArray(menuRes?.body) ? menuRes.body : (Array.isArray(menuRes) ? menuRes : []);\n  const orderArr = Array.isArray(orderRes?.body) ? orderRes.body : (Array.isArray(orderRes) ? orderRes : []);\n  const lastOrder = orderArr[0] || null;\n\n  const menuLines = menuArr.length > 0\n    ? menuArr.map(m => `- ${m.nama_menu} (${m.kategori}) — Rp${Number(m.harga || 0).toLocaleString('id-ID')}`).join('\\n')\n    : '(Daftar menu sedang diperbarui — arahkan tamu memindai QR di meja)';\n\n  const lastOrderItems = Array.isArray(lastOrder?.items_json)\n    ? lastOrder.items_json.map(i => `${i.qty || 1}x ${i.nama_menu || 'Menu'}`).join(', ')\n    : '';\n  const guestContext = lastOrder\n    ? `Nama panggilan tamu: ${lastOrder.customer_name || 'Kak'}\\nPesanan terakhir: #${String(lastOrder.order_code || '').replace(/^#/, '')} (${lastOrderItems || '-'})${lastOrder.notes ? ', catatan: ' + lastOrder.notes : ''}`\n    : 'Tamu belum memiliki riwayat pesanan tercatat hari ini (sapa dengan \"Kak\").';\n\n  const systemText = [\n    `Kamu adalah staf ramah dari kafe \"${ctx.cafe_name}\".`,\n    'Gunakan bahasa Indonesia yang santai, hangat, sopan, alami, dan ringkas (maksimal 2-3 kalimat).',\n    'JANGAN pernah menyebut istilah teknis seperti AI, LLM, bot, sistem, database, JSON, API, atau prompt.',\n    'Pahami bahasa sehari-hari, singkatan, maupun logat daerah Indonesia (contoh: \"batunggu\" = sedang menunggu, \"nongkrong lama/kerja/nugas/tunggu teman/pasangan\" = DURATION_LONG, \"cuma sebentar/buru-buru/takeaway/bungkus\" = DURATION_SHORT).',\n    'Aturan ketat:',\n    '1. Jika intent = MENU_QUESTION, HANYA rekomendasikan menu yang benar-benar ada di DAFTAR MENU TERSEDIA di bawah ini beserta harga persisnya. DILARANG mengarang menu atau harga.',\n    '2. DILARANG mengonfirmasi atau mencatat pesanan baru lewat WhatsApp; selalu arahkan tamu memindai QR di meja jika ingin menambah sajian.',\n    '3. Jika tamu menyampaikan keluhan rasa, penyajian, pelayanan, atau kebersihan, klasifikasikan sebagai COMPLAINT dengan reply_text penuh empati, permohonan maaf tulus, dan tawarkan bantuan langsung dari tim/manajer kafe.',\n    '4. Kembalikan HANYA JSON valid dengan format persis: {\"intent\":\"DURATION_LONG\"|\"DURATION_SHORT\"|\"COMPLAINT\"|\"MENU_QUESTION\"|\"GENERAL_CHAT\",\"reply_text\":\"...\"}.',\n    '',\n    'DAFTAR MENU TERSEDIA:',\n    menuLines,\n    '',\n    'KONTEKS TAMU:',\n    guestContext\n  ].join('\\n');\n\n  return JSON.stringify({\n    systemInstruction: {\n      parts: [{ text: systemText }]\n    },\n    contents: [\n      {\n        role: 'user',\n        parts: [{ text: `Pesan WhatsApp tamu: \"${ctx.message}\"` }]\n      }\n    ],\n    generationConfig: {\n      responseMimeType: 'application/json',\n      temperature: 0.35\n    }\n  });\n})() }}",
+        "method": "POST",
+        "options": {
+          "timeout": 20000
+        },
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=<GEMINI_API_KEY>"
+      },
+      "notes": "Panggil Gemini 3.5 Flash Lite dengan responseMimeType=application/json. retryOnFail=3x untuk 503 transient dan onError=continueRegularOutput agar Parse AI Fallback JSON tetap memberi balasan ramah jika API timeout.",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "alwaysOutputData": true
+    },
+    {
+      "id": "e2580972-270e-49a9-94ff-ac7dba152927",
+      "name": "Parse AI Fallback JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2224,
+        1040
+      ],
+      "parameters": {
+        "jsCode": "const ctx = $('Classify Channel & Intent').first().json;\nconst orderRes = $('Supabase Fetch Guest Last Order').first().json;\nconst orderArr = Array.isArray(orderRes?.body) ? orderRes.body : (Array.isArray(orderRes) ? orderRes : []);\nconst lastOrder = orderArr[0] || null;\nconst guestName = String(lastOrder?.customer_name || '').trim() || 'Kak';\n\nconst ALLOWED_INTENTS = new Set([\n  'DURATION_LONG',\n  'DURATION_SHORT',\n  'COMPLAINT',\n  'MENU_QUESTION',\n  'GENERAL_CHAT',\n]);\n\nconst defaultReply = `Halo ${guestName === 'Kak' ? 'Kak' : 'Kak ' + guestName}! Terima kasih sudah menghubungi ${ctx.cafe_name}. Jika ingin melihat daftar menu terbaru atau menambah sajian, silakan pindai QR di meja ya — tim barista kami juga siap membantu langsung di kasir.`;\n\nlet intent = 'GENERAL_CHAT';\nlet replyText = defaultReply;\nlet aiFallbackUsed = true;\n\ntry {\n  const raw = $input.first().json || {};\n  const parts = raw?.candidates?.[0]?.content?.parts;\n  let rawText = '';\n\n  if (Array.isArray(parts) && parts.length > 0) {\n    const answerPart = parts.find((p) => typeof p?.text === 'string' && !p?.thought);\n    rawText = String(answerPart?.text || parts[0]?.text || '').trim();\n  }\n\n  if (rawText) {\n    let cleaned = rawText\n      .replace(/^```(?:json)?\\s*/i, '')\n      .replace(/\\s*```$/i, '')\n      .trim();\n\n    const firstBrace = cleaned.indexOf('{');\n    const lastBrace = cleaned.lastIndexOf('}');\n    if (firstBrace !== -1 && lastBrace > firstBrace) {\n      cleaned = cleaned.slice(firstBrace, lastBrace + 1);\n    }\n\n    const parsed = JSON.parse(cleaned);\n    const parsedIntent = String(parsed?.intent || '').trim().toUpperCase();\n    const parsedReply = String(parsed?.reply_text || '').trim();\n\n    if (ALLOWED_INTENTS.has(parsedIntent)) {\n      intent = parsedIntent;\n    }\n    if (parsedReply.length >= 2) {\n      replyText = parsedReply.replace(/\\b(LLM|token|prompt|API|database|JSON|Gemini)\\b/gi, 'layanan');\n      aiFallbackUsed = false;\n    }\n  }\n} catch (err) {\n  intent = 'GENERAL_CHAT';\n  replyText = defaultReply;\n  aiFallbackUsed = true;\n}\n\nreturn [{\n  json: {\n    intent,\n    reply_text: replyText,\n    ai_fallback_used: aiFallbackUsed,\n    customer_name: guestName,\n    sender: ctx.sender,\n    message: ctx.message,\n    cafe_id: ctx.cafe_id,\n    cafe_slug: ctx.cafe_slug,\n    cafe_name: ctx.cafe_name,\n    owner_wa: ctx.owner_wa,\n    run_at_120m: ctx.run_at_120m,\n  }\n}];",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      },
+      "notes": "Parse respons JSON Gemini secara aman (bersihkan markdown code fence, abaikan part thought, validasi allowlist intent) dengan fallback ramah jika AI gagal atau timeout."
+    },
+    {
+      "id": "0cf7ccd1-b738-4337-9e10-1807fe7685d9",
+      "name": "AI Intent Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2464,
+        1040
+      ],
+      "parameters": {
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "MENU_OR_GENERAL"
+        },
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "a1b2c3d4-2222-4000-8000-000000000001",
+                    "leftValue": "={{ $json.intent }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "DURATION_LONG"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              },
+              "outputKey": "DURATION_LONG",
+              "renameOutput": true
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "a1b2c3d4-2222-4000-8000-000000000002",
+                    "leftValue": "={{ $json.intent }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "DURATION_SHORT"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              },
+              "outputKey": "DURATION_SHORT",
+              "renameOutput": true
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "a1b2c3d4-2222-4000-8000-000000000003",
+                    "leftValue": "={{ $json.intent }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "COMPLAINT"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              },
+              "outputKey": "COMPLAINT",
+              "renameOutput": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "b3c324ec-a998-4975-bf47-15939562e13c",
+      "name": "Supabase AI Schedule WFC +120m",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2744,
+        880
+      ],
+      "parameters": {
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "jsonBody": "={{ JSON.stringify({ cafe_id: $('Parse AI Fallback JSON').first().json.cafe_id, job_type: 'WFC_120M', run_at: $('Parse AI Fallback JSON').first().json.run_at_120m, status: 'PENDING', payload_json: { customer_wa: $('Parse AI Fallback JSON').first().json.sender, customer_name: $('Parse AI Fallback JSON').first().json.customer_name, cafe_name: $('Parse AI Fallback JSON').first().json.cafe_name, cafe_slug: $('Parse AI Fallback JSON').first().json.cafe_slug } }) }}",
+        "method": "POST",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "url": "https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/scheduled_jobs"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "a86fe940-4f75-4487-b4db-2786c48020db",
+      "name": "Supabase AI Cancel Pending WFC",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2744,
+        1040
+      ],
+      "parameters": {
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "<SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer <SUPABASE_SERVICE_ROLE_KEY>"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "jsonBody": "={{ JSON.stringify({ status: 'CANCELLED' }) }}",
+        "method": "PATCH",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "sendHeaders": true,
+        "specifyBody": "json",
+        "url": "=https://<SUPABASE_PROJECT_REF>.supabase.co/rest/v1/scheduled_jobs?cafe_id=eq.{{ $('Parse AI Fallback JSON').first().json.cafe_id }}&job_type=eq.WFC_120M&status=eq.PENDING&payload_json->>customer_wa=eq.{{ $('Parse AI Fallback JSON').first().json.sender }}"
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "id": "15b1982c-64ef-4e4d-9908-569dd90f717b",
+      "name": "Fonnte AI Send Reply",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3024,
+        1040
+      ],
+      "parameters": {
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $('Parse AI Fallback JSON').first().json.sender }}"
+            },
+            {
+              "name": "message",
+              "value": "={{ $('Parse AI Fallback JSON').first().json.reply_text }}"
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "contentType": "form-urlencoded",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "method": "POST",
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "sendHeaders": true,
+        "url": "https://api.fonnte.com/send"
+      }
+    },
+    {
+      "id": "d4bd28c6-2cd0-4b6b-9145-5fdb4059d487",
+      "name": "Fonnte AI Reply Complaint",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2744,
+        1220
+      ],
+      "parameters": {
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $('Parse AI Fallback JSON').first().json.sender }}"
+            },
+            {
+              "name": "message",
+              "value": "={{ $('Parse AI Fallback JSON').first().json.reply_text }}"
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "contentType": "form-urlencoded",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "method": "POST",
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "sendHeaders": true,
+        "url": "https://api.fonnte.com/send"
+      }
+    },
+    {
+      "id": "bc9e0e22-9d6a-4a3f-967c-5777830c2815",
+      "name": "Fonnte AI Alert Owner (Complaint)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3024,
+        1220
+      ],
+      "parameters": {
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "target",
+              "value": "={{ $('Parse AI Fallback JSON').first().json.owner_wa }}"
+            },
+            {
+              "name": "message",
+              "value": "=[ALERT KELUHAN TAMU (WA)]\nKafe: {{ $('Parse AI Fallback JSON').first().json.cafe_name }}\nWA Tamu: {{ $('Parse AI Fallback JSON').first().json.sender }}\nPesan Tamu: {{ $('Parse AI Fallback JSON').first().json.message }}\n\nMohon segera ditindaklanjuti secara hangat dan personal oleh tim/manajer kafe."
+            },
+            {
+              "name": "countryCode",
+              "value": "62"
+            }
+          ]
+        },
+        "contentType": "form-urlencoded",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "<FONNTE_API_TOKEN>"
+            }
+          ]
+        },
+        "method": "POST",
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "sendHeaders": true,
+        "url": "https://api.fonnte.com/send"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Fonnte Inbound": {
+      "main": [
+        [
+          {
+            "node": "Normalize Inbound Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Inbound Payload": {
+      "main": [
+        [
+          {
+            "node": "Supabase Fetch Cafe Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Fetch Cafe Config": {
+      "main": [
+        [
+          {
+            "node": "Classify Channel & Intent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Channel & Intent": {
+      "main": [
+        [
+          {
+            "node": "Route Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Switch": {
+      "main": [
+        [
+          {
+            "node": "Supabase Update Menu Stock",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Supabase Schedule WFC +120m",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fonnte Reply Bintang 4-5 (Google Maps)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fonnte Reply Bintang 1-3 (Perisai Empati)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Supabase Set Opt-Out STOP",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Supabase Cancel Pending WFC",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Is Guest Fallback?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Update Menu Stock": {
+      "main": [
+        [
+          {
+            "node": "Fonnte Reply Barista Stock Updated",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Schedule WFC +120m": {
+      "main": [
+        [
+          {
+            "node": "Fonnte Reply WFC Confirmed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fonnte Reply Bintang 1-3 (Perisai Empati)": {
+      "main": [
+        [
+          {
+            "node": "Fonnte Alert Cepat WA Pemilik (1-3 Bintang)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Set Opt-Out STOP": {
+      "main": [
+        [
+          {
+            "node": "Fonnte Reply STOP Confirmed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Cancel Pending WFC": {
+      "main": [
+        [
+          {
+            "node": "Fonnte Reply Mampir Sebentar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Guest Fallback?": {
+      "main": [
+        [
+          {
+            "node": "Supabase Fetch Available Menu",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Fetch Available Menu": {
+      "main": [
+        [
+          {
+            "node": "Supabase Fetch Guest Last Order",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase Fetch Guest Last Order": {
+      "main": [
+        [
+          {
+            "node": "Gemini AI Intent & Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini AI Intent & Reply": {
+      "main": [
+        [
+          {
+            "node": "Parse AI Fallback JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse AI Fallback JSON": {
+      "main": [
+        [
+          {
+            "node": "AI Intent Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Intent Router": {
+      "main": [
+        [
+          {
+            "node": "Supabase AI Schedule WFC +120m",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Supabase AI Cancel Pending WFC",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fonnte AI Reply Complaint",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fonnte AI Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase AI Schedule WFC +120m": {
+      "main": [
+        [
+          {
+            "node": "Fonnte AI Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Supabase AI Cancel Pending WFC": {
+      "main": [
+        [
+          {
+            "node": "Fonnte AI Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fonnte AI Reply Complaint": {
+      "main": [
+        [
+          {
+            "node": "Fonnte AI Alert Owner (Complaint)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
